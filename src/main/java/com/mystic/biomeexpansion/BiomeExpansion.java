@@ -22,6 +22,7 @@ import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 import net.minecraftforge.fml.event.config.ModConfigEvent;
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.registries.ForgeRegistries;
 import net.minecraftforge.registries.tags.ITagManager;
 import org.slf4j.Logger;
@@ -33,8 +34,8 @@ public class BiomeExpansion {
     public static final String MODID = "biomeexpansion";
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    public BiomeExpansion() {
-        ModLoadingContext.get().registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+    public BiomeExpansion(FMLJavaModLoadingContext context) {
+        context.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
     }
 
     public static final class Config {
@@ -63,7 +64,7 @@ public class BiomeExpansion {
                                 List.of(
                                         "minecraft:oak_sapling=minecraft:plains",
                                         "#forge:stone=minecraft:windswept_hills",
-                                        "*=minecraft:plains"
+                                        "*=minecraft:forest"
                                 ),
                                 o -> o instanceof String);
 
@@ -245,6 +246,7 @@ public class BiomeExpansion {
 
             final var sampler = level.getChunkSource().randomState().sampler();
             final int baseQuartX = QuartPos.fromBlock(chunk.getPos().getMinBlockX());
+            final int baseQuartY = QuartPos.fromBlock(level.getMinBuildHeight());
             final int baseQuartZ = QuartPos.fromBlock(chunk.getPos().getMinBlockZ());
 
             boolean anyTouched = false;
@@ -252,7 +254,6 @@ public class BiomeExpansion {
             for (LevelChunkSection section : chunk.getSections()) {
                 if (section == null) continue;
 
-                final int baseQuartY = QuartPos.fromBlock(section.bottomBlockY());
                 final boolean[] touched = new boolean[] { false };
 
                 BiomeResolver resolver = (qx, qy, qz, ignored) -> {
@@ -274,7 +275,7 @@ public class BiomeExpansion {
                             Math.max(0, Math.min(3, lz)));
                 };
 
-                section.fillBiomesFromNoise(resolver, sampler, baseQuartX, baseQuartZ);
+                section.fillBiomesFromNoise(resolver, sampler, baseQuartX, baseQuartY, baseQuartZ);
                 if (touched[0]) anyTouched = true;
             }
 
