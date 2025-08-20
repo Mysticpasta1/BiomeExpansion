@@ -4,27 +4,28 @@ import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.TagKey;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeResolver;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
-import net.minecraftforge.common.ForgeConfigSpec;
-import net.minecraftforge.event.level.BlockEvent;
-import net.minecraftforge.eventbus.api.SubscribeEvent;
-import net.minecraftforge.fml.ModLoadingContext;
-import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.fml.config.ModConfig;
-import net.minecraftforge.fml.event.config.ModConfigEvent;
-import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
-import net.minecraftforge.registries.ForgeRegistries;
-import net.minecraftforge.registries.tags.ITagManager;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.event.config.ModConfigEvent;
+import net.neoforged.neoforge.common.ModConfigSpec;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import org.slf4j.Logger;
 
 import java.util.*;
@@ -34,46 +35,37 @@ public class BiomeExpansion {
     public static final String MODID = "biomeexpansion";
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    public BiomeExpansion(FMLJavaModLoadingContext context) {
-        context.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
+    public BiomeExpansion(ModContainer container) {
+        container.registerConfig(ModConfig.Type.COMMON, Config.SPEC);
     }
 
     public static final class Config {
-        private static final ForgeConfigSpec.Builder B = new ForgeConfigSpec.Builder();
+        private static final ModConfigSpec.Builder B = new ModConfigSpec.Builder();
 
-        public static final ForgeConfigSpec.IntValue MAX_CHUNKS_TO_CONVERT =
+        public static final ModConfigSpec.IntValue MAX_CHUNKS_TO_CONVERT =
                 B.comment("Maximum number of chunks a single placement can convert (flood-fill).")
                         .defineInRange("maxChunksToConvert", 2048, 1, 1_000_000);
 
-        public static final ForgeConfigSpec.BooleanValue FORCE_WHOLE_CHUNKS_AT_BORDER =
+        public static final ModConfigSpec.BooleanValue FORCE_WHOLE_CHUNKS_AT_BORDER =
                 B.comment("If true, overwrite entire touched chunks (including rivers/shores).",
                                 "If false, only replace biome cells that match the original biome.")
                         .define("forceWholeChunksAtBorder", false);
 
-        public static final ForgeConfigSpec.ConfigValue<List<? extends String>> MAPPINGS =
-                B.comment("Block-to-biome mappings. One per line: <selector>=<biome_id>",
-                                "Selectors:",
-                                "  - Exact block id (namespace:path)",
-                                "  - Block tag starting with '#', e.g. #forge:ores",
-                                "  - '*' wildcard default",
-                                "Examples:",
-                                "  minecraft:oak_log=minecraft:forest",
-                                "  #forge:ores=biomesoplenty:origin_valley",
-                                "  *=minecraft:plains")
-                        .defineList("mappings",
+        public static final ModConfigSpec.ConfigValue<List<? extends String>> MAPPINGS =
+                B.comment("Block-to-biome mappings. One per line: <selector>=<biome_id>")
+                        .define("mappings",
                                 List.of(
                                         "minecraft:oak_sapling=minecraft:plains",
-                                        "#forge:stone=minecraft:windswept_hills",
-                                        "*=minecraft:forest"
+                                        "#minecraft:planks=minecraft:forest",
+                                        "*=minecraft:savanna"
                                 ),
                                 o -> o instanceof String);
 
-        public static final ForgeConfigSpec SPEC = B.build();
+        public static final ModConfigSpec SPEC = B.build();
 
-        // Parsed caches
-        private static volatile Map<ResourceLocation, ResourceLocation> EXACT = Map.of(); // blockId -> biomeId
-        private static volatile Map<ResourceLocation, ResourceLocation> TAGS  = Map.of(); // tagId   -> biomeId
-        private static volatile ResourceLocation WILDCARD = null;                          // default biome
+        private static volatile Map<ResourceLocation, ResourceLocation> EXACT = Map.of();
+        private static volatile Map<ResourceLocation, ResourceLocation> TAGS  = Map.of();
+        private static volatile ResourceLocation WILDCARD = null;
 
         static void parse() {
             List<? extends String> list = MAPPINGS.get();
@@ -83,7 +75,6 @@ public class BiomeExpansion {
 
             for (String raw : list) {
                 String line = raw.trim();
-                if (line.isEmpty() || line.startsWith("# ") || line.startsWith("//")) continue;
 
                 int eq = line.indexOf('=');
                 if (eq <= 0 || eq >= line.length() - 1) {
@@ -106,9 +97,8 @@ public class BiomeExpansion {
                 }
 
                 if (left.startsWith("#")) {
-                    String tagPath = left.substring(1); // remove '#'
                     try {
-                        ResourceLocation tagId = ResourceLocation.parse(tagPath);
+                        ResourceLocation tagId = ResourceLocation.parse(left.substring(1));
                         tags.put(tagId, biomeId);
                     } catch (Exception e) {
                         LOGGER.warn("[{}] Bad tag id in '{}': {}", MODID, left, e.toString());
@@ -119,7 +109,7 @@ public class BiomeExpansion {
                 try {
                     ResourceLocation blockId = ResourceLocation.parse(left);
                     exact.put(blockId, biomeId);
-                    if (!ForgeRegistries.BLOCKS.containsKey(blockId)) {
+                    if (!BuiltInRegistries.BLOCK.containsKey(blockId)) {
                         LOGGER.warn("[{}] Mapping references unknown block id: {}", MODID, blockId);
                     }
                 } catch (Exception e) {
@@ -131,25 +121,30 @@ public class BiomeExpansion {
             TAGS  = Map.copyOf(tags);
             WILDCARD = wildcard;
 
-            LOGGER.info("[{}] Loaded mappings: {} exact, {} tags{}",
-                    MODID, EXACT.size(), TAGS.size(), WILDCARD != null ? ", wildcard set" : "");
+            LOGGER.info("[{}] Loaded mappings: {} exact, {} tags{}", MODID, EXACT.size(), TAGS.size(), WILDCARD != null ? ", wildcard set" : "");
         }
 
-        static ResourceLocation resolveTargetBiomeId(Level level, net.minecraft.world.level.block.Block block) {
-            ResourceLocation key = ForgeRegistries.BLOCKS.getKey(block);
-            if (key != null) {
-                ResourceLocation hit = EXACT.get(key);
-                if (hit != null) return hit;
-            }
-            ITagManager<net.minecraft.world.level.block.Block> tagManager = ForgeRegistries.BLOCKS.tags();
-            if (tagManager != null) {
+
+
+        static ResourceLocation resolveTargetBiomeId(Block block) {
+            var key = BuiltInRegistries.BLOCK.getKey(block);
+            var hit = EXACT.get(key);
+            if (hit != null) return hit;
+
+            var holderOpt = BuiltInRegistries.BLOCK
+                    .getResourceKey(block)
+                    .flatMap(BuiltInRegistries.BLOCK::getHolder);
+
+            if (holderOpt.isPresent()) {
+                Holder<Block> holder = holderOpt.get();
                 for (var entry : TAGS.entrySet()) {
-                    var tagKey = net.minecraft.tags.TagKey.create(ForgeRegistries.Keys.BLOCKS, entry.getKey());
-                    if (block.builtInRegistryHolder().is(tagKey)) {
+                    TagKey<Block> tagKey = TagKey.create(Registries.BLOCK, entry.getKey());
+                    if (holder.is(tagKey)) {
                         return entry.getValue();
                     }
                 }
             }
+
             return WILDCARD;
         }
 
@@ -157,7 +152,7 @@ public class BiomeExpansion {
         public static boolean forceWholeChunks() { return FORCE_WHOLE_CHUNKS_AT_BORDER.get(); }
     }
 
-    @Mod.EventBusSubscriber(modid = MODID, bus = Mod.EventBusSubscriber.Bus.MOD)
+    @EventBusSubscriber(modid = MODID)
     public static class ConfigEvents {
         @SubscribeEvent
         public static void onLoad(ModConfigEvent.Loading e) {
@@ -169,9 +164,8 @@ public class BiomeExpansion {
         }
     }
 
-    @Mod.EventBusSubscriber(modid = MODID, bus = Mod.EventBusSubscriber.Bus.FORGE)
+    @EventBusSubscriber(modid = MODID)
     public static class BiomeOnBlockPlaced {
-
         @SubscribeEvent
         public static void onPlace(BlockEvent.EntityPlaceEvent event) {
             if (!(event.getEntity() instanceof ServerPlayer)) return;
@@ -181,7 +175,7 @@ public class BiomeExpansion {
             var placedState = event.getPlacedBlock();
             var block = placedState.getBlock();
 
-            ResourceLocation targetBiomeId = Config.resolveTargetBiomeId(level, block);
+            ResourceLocation targetBiomeId = Config.resolveTargetBiomeId(block);
             if (targetBiomeId == null) return;
 
             ServerLevel serverLevel = (ServerLevel) level;
@@ -202,12 +196,7 @@ public class BiomeExpansion {
             return reg.getHolder(ResourceKey.create(Registries.BIOME, id)).orElse(null);
         }
 
-        private static void floodFillBiome(ServerLevel level,
-                                           BlockPos origin,
-                                           Holder<Biome> source,
-                                           Holder<Biome> target,
-                                           int maxChunks,
-                                           boolean forceWholeChunk) {
+        private static void floodFillBiome(ServerLevel level, BlockPos origin, Holder<Biome> source, Holder<Biome> target, int maxChunks, boolean forceWholeChunk) {
             Set<Long> visited = new HashSet<>();
             ArrayDeque<ChunkPos> queue = new ArrayDeque<>();
             queue.add(new ChunkPos(origin));
@@ -238,15 +227,10 @@ public class BiomeExpansion {
             LOGGER.info("[{}] Converted {} chunk(s){}", MODID, converted, converted >= maxChunks ? " (hit cap)" : "");
         }
 
-        private static boolean convertChunkBiomes(ServerLevel level,
-                                                  LevelChunk chunk,
-                                                  Holder<Biome> source,
-                                                  Holder<Biome> target,
-                                                  boolean forceWholeChunk) {
-
+        private static boolean convertChunkBiomes(ServerLevel level, LevelChunk chunk, Holder<Biome> source, Holder<Biome> target, boolean forceWholeChunk) {
             final var sampler = level.getChunkSource().randomState().sampler();
             final int baseQuartX = QuartPos.fromBlock(chunk.getPos().getMinBlockX());
-            final int baseQuartY = QuartPos.fromBlock(level.getMinBuildHeight());
+            final int baseQuartY = QuartPos.fromBlock(chunk.getMinBuildHeight());
             final int baseQuartZ = QuartPos.fromBlock(chunk.getPos().getMinBlockZ());
 
             boolean anyTouched = false;
@@ -254,7 +238,7 @@ public class BiomeExpansion {
             for (LevelChunkSection section : chunk.getSections()) {
                 if (section == null) continue;
 
-                final boolean[] touched = new boolean[] { false };
+                final boolean[] touched = new boolean[]{false};
 
                 BiomeResolver resolver = (qx, qy, qz, ignored) -> {
                     int lx = qx - baseQuartX;
@@ -269,7 +253,6 @@ public class BiomeExpansion {
                             return current;
                         }
                     }
-                    // Keep existing if out of range (shouldn’t happen)
                     return section.getNoiseBiome(Math.max(0, Math.min(3, lx)),
                             Math.max(0, Math.min(3, ly)),
                             Math.max(0, Math.min(3, lz)));
