@@ -29,6 +29,8 @@ import net.neoforged.neoforge.event.level.BlockEvent;
 import org.slf4j.Logger;
 
 import java.util.*;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 @Mod(BiomeExpansion.MODID)
 public class BiomeExpansion {
@@ -53,13 +55,8 @@ public class BiomeExpansion {
 
         public static final ModConfigSpec.ConfigValue<List<? extends String>> MAPPINGS =
                 B.comment("Block-to-biome mappings. One per line: <selector>=<biome_id>")
-                        .define("mappings",
-                                List.of(
-                                        "minecraft:oak_sapling=minecraft:plains",
-                                        "#minecraft:planks=minecraft:forest",
-                                        "*=minecraft:savanna"
-                                ),
-                                o -> o instanceof String);
+                        .defineListAllowEmpty("mappings",
+                                List.of(), () -> "", o -> o instanceof String);
 
         public static final ModConfigSpec SPEC = B.build();
 

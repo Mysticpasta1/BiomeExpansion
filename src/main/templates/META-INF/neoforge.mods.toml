@@ -4,10 +4,9 @@ license = "MIT"
 
 [[mods]]
 modId = "biomeexpansion"
-version = "1.0.0"
+version = "1.21.1-1.0.1"
 displayName = "Biome Expansion"
-authors = "Mystic"
-logoFile = "biomeexpansion.png"
+authors = "Mysticpasta1"
 description = '''
 Biome Expansion dynamically transforms your world’s environment.
 
